@@ -1,8 +1,10 @@
+from dataclasses import dataclass, replace
 import logging
 import os
 import select
 import time
 import threading
+from typing import Optional
 
 from pymavlink import mavutil
 
@@ -14,6 +16,17 @@ if not logging.getLogger().handlers:
     )
 
 
+@dataclass
+class DeviceStats:
+    """Lightweight per-device traffic and error counters."""
+
+    rx_msgs: int = 0
+    tx_msgs: int = 0
+    bad_data: int = 0
+    errors: int = 0
+    last_rx_time: Optional[float] = None
+
+
 class MavDevice:
     def __init__(
         self,
@@ -23,6 +36,7 @@ class MavDevice:
         baud: int = 115200,
         auto_reconnect: bool = True,
         reconnect_interval: float = 2.0,
+        enable_stats: bool = True,
         **connection_kwargs,
     ):
         """Create an object for a MAVLink device.
@@ -35,6 +49,7 @@ class MavDevice:
             baud (int): Serial baud rate (e.g. 57600, 115200, 921600). Ignored for non-serial connections.
             auto_reconnect (bool): Automatically retry connecting if the link fails or drops.
             reconnect_interval (float): Minimum delay in seconds between reconnection attempts.
+            enable_stats (bool): Track per-device message, bad-data, and error counters.
             **connection_kwargs: Additional keyword arguments forwarded to pymavlink's mavlink_connection()
                 (e.g. source_system, source_component, robust_parsing, udp_timeout).
         """
@@ -44,10 +59,12 @@ class MavDevice:
         self.baud = baud
         self.auto_reconnect = auto_reconnect
         self.reconnect_interval = reconnect_interval
+        self.enable_stats = enable_stats
         self.connection_kwargs = connection_kwargs
         self.master: mavutil.mavfile = None
         self._is_connected = False
         self._last_connect_attempt = 0.0
+        self._stats = DeviceStats()
         def null_callback(m):
             return
         self._callback = null_callback
@@ -56,6 +73,22 @@ class MavDevice:
     def is_connected(self) -> bool:
         """Returns True if the device is connected."""
         return self._is_connected
+
+    def get_stats(self) -> DeviceStats:
+        """Return a thread-safe snapshot of this device's traffic and error counters."""
+        with self._lock:
+            return replace(self._stats)
+
+    def reset_stats(self):
+        """Reset all traffic and error counters for this device."""
+        with self._lock:
+            self._stats = DeviceStats()
+
+    def _record_error(self):
+        if not self.enable_stats:
+            return
+        with self._lock:
+            self._stats.errors += 1
 
     def _close_master(self):
         """Close the underlying pymavlink connection (caller must hold self._lock)."""
@@ -117,6 +150,8 @@ class MavDevice:
                 self._is_connected = True
                 return True
             except Exception as e:
+                if self.enable_stats:
+                    self._stats.errors += 1
                 self._close_master()
                 logger.error("Error while connecting to %s: %s", self.address, e)
                 return False
@@ -143,8 +178,14 @@ class MavDevice:
             try:
                 self.master.write(mbuf)
                 if self.master.portdead:
+                    if self.enable_stats:
+                        self._stats.errors += 1
                     self._close_master()
+                elif self.enable_stats:
+                    self._stats.tx_msgs += 1
             except Exception as e:
+                if self.enable_stats:
+                    self._stats.errors += 1
                 logger.error("Error while writing to %s: %s", self.address, e)
                 self._close_master()
 
@@ -184,13 +225,22 @@ class MavDevice:
 
                 msgs = self.master.mav.parse_buffer(data)
                 if msgs:
+                    now = time.time() if self.enable_stats else 0.0
                     for msg in msgs:
                         if getattr(self.master, "_timestamp", None) is None:
                             self.master.post_message(msg)
+                        if self.enable_stats:
+                            if msg.get_type() == "BAD_DATA":
+                                self._stats.bad_data += 1
+                            else:
+                                self._stats.rx_msgs += 1
+                                self._stats.last_rx_time = now
                     return msgs
 
                 return []
             except Exception as e:
+                if self.enable_stats:
+                    self._stats.errors += 1
                 logger.error("Error while listening to %s: %s", self.address, e)
                 self._close_master()
                 return []
@@ -242,9 +292,15 @@ class MavDevice:
                 mav.total_packets_sent += 1
                 mav.total_bytes_sent += len(buf)
                 if self.master.portdead:
+                    if self.enable_stats:
+                        self._stats.errors += 1
                     self._close_master()
                     return
+                if self.enable_stats:
+                    self._stats.tx_msgs += 1
             except Exception as e:
+                if self.enable_stats:
+                    self._stats.errors += 1
                 logger.error("Error while writing to %s: %s", self.address, e)
                 self._close_master()
                 return
@@ -287,6 +343,11 @@ class MavRouter:
             if device in self._all_devices:
                 self._all_devices.remove(device)
             device.disconnect()
+
+    def get_stats(self) -> dict[MavDevice, DeviceStats]:
+        """Return a snapshot of traffic and error counters for all registered devices."""
+        with self._lock:
+            return {device: device.get_stats() for device in self._all_devices}
 
     def _route_step(self):
         messages_to_dispatch = []
@@ -343,6 +404,7 @@ class MavRouter:
                     try:
                         device._callback(msg)
                     except Exception:
+                        device._record_error()
                         logger.exception(
                             "Error in callback for %s on message %s",
                             device.address,
