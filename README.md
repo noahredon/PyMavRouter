@@ -60,7 +60,7 @@ with MavRouter(dialect="ardupilotmega", mavlink_version=2.0) as router:
 
 > Want to try it immediately without any drone hardware? Run the included UDP loopback demo:
 > ```bash
-> python3 example_loopback_demo.py
+> python3 examples/loopback_demo.py
 > ```
 
 ## Connection Strings Guide
@@ -216,11 +216,11 @@ MavRouter(
 
 ## Examples
 
-- [example_loopback_demo.py](example_loopback_demo.py) — Self-contained UDP loopback demo (runnable right away with no hardware).
-- [example_no_thread.py](example_no_thread.py) — Blocking multi-drone, multi-GCS, admin, and log server routing.
-- [example_with_thread.py](example_with_thread.py) — Background thread, dynamic `remove_device()`, and thread-safe `statustext_send()`.
-- [example_decorators_and_helpers.py](example_decorators_and_helpers.py) — `@on_message`, `forward_to()`, `set_callback([...])`, and `broadcast()`.
-- [example_stats_and_monitoring.py](example_stats_and_monitoring.py) — `DeviceStats` health reporting, auto-reconnection, and logging configuration.
+- [examples/loopback_demo.py](examples/loopback_demo.py) — Self-contained UDP loopback demo (runnable right away with no hardware).
+- [examples/basic_routing.py](examples/basic_routing.py) — Blocking multi-drone, multi-GCS, admin, and log server routing.
+- [examples/threaded_routing.py](examples/threaded_routing.py) — Background thread, dynamic `remove_device()` / `add_device()`, and thread-safe `statustext_send()`.
+- [examples/decorators_and_helpers.py](examples/decorators_and_helpers.py) — `@on_message`, `forward_to()`, `set_callback([...])`, and `broadcast()`.
+- [examples/stats_and_monitoring.py](examples/stats_and_monitoring.py) — `DeviceStats` health reporting, auto-reconnection, and logging configuration.
 
 ## Running Tests
 
