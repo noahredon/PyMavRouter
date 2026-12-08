@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,9 +7,11 @@ name = "pymavrouter"
 version = "0.1.0"
 description = "Lightweight, thread-safe, callback-driven MAVLink router built on pymavlink."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [
-    { name = "noahredon" },
+    { name = "Noah Redon" },
 ]
 keywords = ["mavlink", "pymavlink", "drone", "uav", "router", "ardupilot", "px4"]
 dependencies = [

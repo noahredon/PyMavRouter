@@ -41,3 +41,7 @@ router.add_device(endpoint_a)
 router.add_device(endpoint_b)
 router.route_loop()
 ```
+
+## License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
