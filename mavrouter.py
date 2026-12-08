@@ -349,50 +349,66 @@ class MavRouter:
                             msg.get_type(),
                         )
 
-    def route_loop(self):
-        logger.info("Router started")
-        try:
-            while True:
-                self._route_step()
-        except Exception:
-            logger.exception("Exception caught in the routing loop")
-        except KeyboardInterrupt:
-            logger.info("Routing stopped manually")
-        finally:
-            with self._lock:
-                for device in self._all_devices:
-                    device.disconnect()
-            logger.info("Router stopped")
+    def _disconnect_all(self):
+        with self._lock:
+            for device in self._all_devices:
+                device.disconnect()
 
-    def _route_loop_thread(self):
+    def _run_loop(self):
         logger.info("Router started")
         try:
             while not self._stop_event.is_set():
                 self._route_step()
             logger.info("Routing stopped manually")
+        except KeyboardInterrupt:
+            logger.info("Routing stopped manually")
         except Exception:
             logger.exception("Exception caught in the routing loop")
         finally:
-            with self._lock:
-                for device in self._all_devices:
-                    device.disconnect()
+            self._disconnect_all()
             logger.info("Router stopped")
 
-    def start_routing_in_thread(self):
+    def route_loop(self):
+        """Run the routing loop in the current thread until stop() or KeyboardInterrupt."""
         if self._thread is not None and self._thread.is_alive():
             logger.warning("Router thread is already running; aborting.")
             return
         self._stop_event.clear()
-        self._thread = threading.Thread(target=self._route_loop_thread, daemon=True)
+        self._run_loop()
+
+    def start_routing_in_thread(self):
+        """Start the routing loop in a background daemon thread."""
+        if self._thread is not None and self._thread.is_alive():
+            logger.warning("Router thread is already running; aborting.")
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._thread.start()
 
-    def stop_routing_in_thread(self):
-        if self._thread is None or not self._thread.is_alive():
+    def stop(self, timeout: float = 1.0):
+        """Stop the routing loop (works for both blocking and threaded modes)."""
+        self._stop_event.set()
+        if self._thread is None:
+            return
+        if not self._thread.is_alive():
             self._thread = None
             return
-        self._stop_event.set()
-        self._thread.join(timeout=1.0)
+        if threading.current_thread() is self._thread:
+            return
+        self._thread.join(timeout=timeout)
         if self._thread.is_alive():
             logger.warning("Router thread did not stop as expected.")
         else:
             self._thread = None
+
+    def stop_routing_in_thread(self, timeout: float = 1.0):
+        """Stop the background routing thread (alias for stop())."""
+        self.stop(timeout=timeout)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.stop()
+        self._disconnect_all()
+        return False
