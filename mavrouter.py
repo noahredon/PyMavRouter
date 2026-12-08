@@ -39,14 +39,34 @@ class MavDevice:
         enable_stats: bool = True,
         **connection_kwargs,
     ):
-        """Create an object for a MAVLink device.
-        To initialize connection, use .connect()
+        """Create an object representing a MAVLink device (drone, GCS, simulator, log server, etc.).
+        Call .connect() (or add the device to a MavRouter) to open the connection.
+
+        Common address examples:
+            - Serial / USB radio: ``/dev/ttyUSB0``, ``/dev/ttyACM0``, or ``COM3``
+              (set ``baud`` to match your device).
+            - Wait for incoming UDP data (e.g. a drone or simulator sending to your PC):
+              ``udpin:0.0.0.0:14550`` (or ``udpin:127.0.0.1:14550`` for local apps).
+            - Send UDP data to another app (e.g. QGroundControl or Mission Planner):
+              ``udpout:127.0.0.1:14550`` (or ``udpout:192.168.1.10:14550`` on another PC).
+            - Broadcast UDP data to all devices on the local network:
+              ``udpbcast:192.168.1.255:14550``.
+            - Connect to a TCP server (e.g. ArduPilot SITL): ``tcp:127.0.0.1:5760``.
+            - Wait for a TCP client to connect to your router: ``tcpin:0.0.0.0:5760``.
 
         Args:
-            address (str): Address of the device.
-            listen_to (bool): True if you want to listen from this device, False otherwise.
-            is_input (bool): This flag is set to False only if you want to create a new address (e.g. 127.0.0.1:14580).
-            baud (int): Serial baud rate (e.g. 57600, 115200, 921600). Ignored for non-serial connections.
+            address (str): Connection address for the device (see examples above).
+                Using explicit prefixes (``udpin:``, ``udpout:``, ``tcp:``, ``tcpin:``)
+                is recommended so you do not have to worry about ``is_input``.
+            listen_to (bool): True if you want to receive messages from this device;
+                False if you only send messages to it (e.g. a log server).
+            is_input (bool): Only used when ``address`` is a bare ``<ip>:<port>``
+                without a prefix (e.g. ``127.0.0.1:14580``). Set to ``True`` to wait for
+                data on that address (same as ``udpin:``), or ``False`` to send data to
+                that address (same as ``udpout:``). Ignored for serial ports and addresses
+                that already start with ``udpin:``, ``udpout:``, ``tcp:``, or ``tcpin:``.
+            baud (int): Serial speed in bits per second (e.g. 57600 for telemetry radios,
+                115200 or 921600 for USB). Ignored for UDP/TCP connections.
             auto_reconnect (bool): Automatically retry connecting if the link fails or drops.
             reconnect_interval (float): Minimum delay in seconds between reconnection attempts.
             enable_stats (bool): Track per-device message, bad-data, and error counters.
