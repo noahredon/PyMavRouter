@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymavrouter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight, thread-safe, callback-driven MAVLink router built on pymavlink."
 readme = "README.md"
 license = "MIT"
