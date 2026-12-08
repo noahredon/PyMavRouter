@@ -213,7 +213,10 @@ class MavRouter:
         for device, msgs in messages_to_dispatch:
             for msg in msgs:
                 if self.forward_bad_data or msg.get_type() != "BAD_DATA":
-                    device._callback(msg)
+                    try:
+                        device._callback(msg)
+                    except Exception as e:
+                        print(f"Error in callback for {device.address} on message {msg.get_type()}: {e}")
 
     def route_loop(self):
         print("Router started")
