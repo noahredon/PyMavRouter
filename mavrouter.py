@@ -20,8 +20,10 @@ class MavDevice:
         address: str,
         listen_to: bool,
         is_input: bool = True,
+        baud: int = 115200,
         auto_reconnect: bool = True,
         reconnect_interval: float = 2.0,
+        **connection_kwargs,
     ):
         """Create an object for a MAVLink device.
         To initialize connection, use .connect()
@@ -30,14 +32,19 @@ class MavDevice:
             address (str): Address of the device.
             listen_to (bool): True if you want to listen from this device, False otherwise.
             is_input (bool): This flag is set to False only if you want to create a new address (e.g. 127.0.0.1:14580).
+            baud (int): Serial baud rate (e.g. 57600, 115200, 921600). Ignored for non-serial connections.
             auto_reconnect (bool): Automatically retry connecting if the link fails or drops.
             reconnect_interval (float): Minimum delay in seconds between reconnection attempts.
+            **connection_kwargs: Additional keyword arguments forwarded to pymavlink's mavlink_connection()
+                (e.g. source_system, source_component, robust_parsing, udp_timeout).
         """
         self.address = address
         self.is_input = is_input
         self.listen_to = listen_to
+        self.baud = baud
         self.auto_reconnect = auto_reconnect
         self.reconnect_interval = reconnect_interval
+        self.connection_kwargs = connection_kwargs
         self.master: mavutil.mavfile = None
         self._is_connected = False
         self._last_connect_attempt = 0.0
@@ -84,12 +91,17 @@ class MavDevice:
 
             self._last_connect_attempt = time.monotonic()
             try:
+                connection_options = {
+                    "baud": self.baud,
+                    "input": self.is_input,
+                    "autoreconnect": False,
+                    "force_connected": False,
+                    "retries": 0,
+                    **self.connection_kwargs,
+                }
                 self.master = mavutil.mavlink_connection(
                     self.address,
-                    input=self.is_input,
-                    autoreconnect=False,
-                    force_connected=False,
-                    retries=0
+                    **connection_options,
                 )
                 self.master.first_byte = False
 
