@@ -1,5 +1,6 @@
 # PyMavRouter
 
+[![PyPI](https://img.shields.io/pypi/v/PyMavRouter.svg)](https://pypi.org/project/PyMavRouter/)
 [![CI](https://github.com/noahredon/PyMavRouter/actions/workflows/ci.yml/badge.svg)](https://github.com/noahredon/PyMavRouter/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -20,13 +21,13 @@ Whether you are connecting a swarm of vehicles to multiple ground control statio
 
 Requires **Python 3.9+**.
 
-Install directly from GitHub:
+Install from PyPI:
 
 ```bash
-pip install git+https://github.com/noahredon/PyMavRouter.git
+pip install pymavrouter
 ```
 
-Or clone and install locally (with `pytest` for development):
+Or clone and install locally for development (with `pytest`):
 
 ```bash
 git clone https://github.com/noahredon/PyMavRouter.git
