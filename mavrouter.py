@@ -7,20 +7,32 @@ from pymavlink import mavutil
 
 
 class MavDevice:
-    def __init__(self, address: str, listen_to: bool, is_input: bool = True):
-        """Create a object for a MAVLink device.
+    def __init__(
+        self,
+        address: str,
+        listen_to: bool,
+        is_input: bool = True,
+        auto_reconnect: bool = True,
+        reconnect_interval: float = 2.0,
+    ):
+        """Create an object for a MAVLink device.
         To initialize connection, use .connect()
 
         Args:
-            address (str): Adress of the device.
+            address (str): Address of the device.
             listen_to (bool): True if you want to listen from this device, False otherwise.
             is_input (bool): This flag is set to False only if you want to create a new address (e.g. 127.0.0.1:14580).
+            auto_reconnect (bool): Automatically retry connecting if the link fails or drops.
+            reconnect_interval (float): Minimum delay in seconds between reconnection attempts.
         """
         self.address = address
         self.is_input = is_input
         self.listen_to = listen_to
+        self.auto_reconnect = auto_reconnect
+        self.reconnect_interval = reconnect_interval
         self.master = None
         self._is_connected = False
+        self._last_connect_attempt = 0.0
         def null_callback(m):
             return
         self._callback = null_callback
@@ -30,55 +42,92 @@ class MavDevice:
         """Returns True if the device is connected."""
         return self._is_connected
 
-    def connect(self):
-        """Connect this object to the MAVLink device."""
+    def _close_master(self):
+        """Close the underlying pymavlink connection (caller must hold self._lock)."""
+        try:
+            if self.master is not None:
+                self.master.close()
+        except Exception:
+            pass
+        finally:
+            self.master = None
+            self._is_connected = False
+
+    def _should_reconnect(self) -> bool:
+        """Return True if this device is disconnected or dead and ready to reconnect."""
+        if not self.auto_reconnect:
+            return False
+        master = self.master
+        is_dead = not self._is_connected or master is None or master.portdead
+        if not is_dead:
+            return False
+        return (time.monotonic() - self._last_connect_attempt) >= self.reconnect_interval
+
+    def connect(self) -> bool:
+        """Connect this object to the MAVLink device.
+
+        Returns:
+            bool: True if the connection is active, False otherwise.
+        """
         with self._lock:
             if self._is_connected:
                 print(f"Warning: trying to connect to {self.address} with an already existing connection. Aborting.")
-                return
+                return True
 
+            self._last_connect_attempt = time.monotonic()
             try:
                 self.master = mavutil.mavlink_connection(
                     self.address,
                     input=self.is_input,
-                    autoreconnect=True,
-                    force_connected=True,
-                    retries=3
+                    autoreconnect=False,
+                    force_connected=False,
+                    retries=0
                 )
                 self.master.first_byte = False
+
+                # Mark TCP client connections as dead on EOF or reset so the router can reconnect them
+                if isinstance(self.master, mavutil.mavtcp):
+                    master = self.master
+                    def mark_port_dead():
+                        master.portdead = True
+                    master.handle_eof = mark_port_dead
+                    master.handle_disconnect = mark_port_dead
+
                 mav = self.master.mav
 
                 def new_send(mavmsg, force_mavlink1: bool = False) -> None:
                     with self._lock:
                         if not self._is_connected or self.master is None:
                             return
-                        buf = mavmsg.pack(mav, force_mavlink1=force_mavlink1)
-                        mav.file.write(buf)
-                        mav.seq = (mav.seq + 1) % 256
-                        mav.total_packets_sent += 1
-                        mav.total_bytes_sent += len(buf)
+                        try:
+                            buf = mavmsg.pack(mav, force_mavlink1=force_mavlink1)
+                            mav.file.write(buf)
+                            mav.seq = (mav.seq + 1) % 256
+                            mav.total_packets_sent += 1
+                            mav.total_bytes_sent += len(buf)
+                            if self.master.portdead:
+                                self._close_master()
+                        except Exception as e:
+                            print(f"Error while writing to {self.address} : {e}")
+                            self._close_master()
+                            return
                     if mav.send_callback is not None and mav.send_callback_args is not None and mav.send_callback_kwargs is not None:
                         mav.send_callback(mavmsg, *mav.send_callback_args, **mav.send_callback_kwargs)
 
                 mav.send = new_send
                 self._is_connected = True
+                return True
             except Exception as e:
-                self._is_connected = False
-                self.master = None
+                self._close_master()
                 print(f"Error while connecting to {self.address} : {e}")
+                return False
 
     def disconnect(self):
         """Disconnect this object from the MAVLink device."""
         with self._lock:
-            if not self._is_connected:
+            if not self._is_connected and self.master is None:
                 return
-
-            try:
-                if self.master is not None:
-                    self.master.close()
-            finally:
-                self.master = None
-                self._is_connected = False
+            self._close_master()
 
     def send_msg(self, m):
         """Send a MAVLink message to this device.
@@ -94,8 +143,11 @@ class MavDevice:
 
             try:
                 self.master.write(mbuf)
+                if self.master.portdead:
+                    self._close_master()
             except Exception as e:
                 print(f"Error while writing to {self.address} : {e}")
+                self._close_master()
 
     def set_callback(self, callback):
         """Set a callback to know what to do after receiving a MAVLink message from this device.
@@ -123,6 +175,11 @@ class MavDevice:
                 except BlockingIOError:
                     return []
 
+                if self.master.portdead:
+                    print(f"Connection lost on {self.address}")
+                    self._close_master()
+                    return []
+
                 if not data:
                     return []
 
@@ -136,6 +193,7 @@ class MavDevice:
                 return []
             except Exception as e:
                 print(f"Error while listening to {self.address}: {e}")
+                self._close_master()
                 return []
 
     def __eq__(self, other):
@@ -174,6 +232,7 @@ class MavRouter:
 
     def _route_step(self):
         messages_to_dispatch = []
+        devices_to_reconnect: list[MavDevice] = []
 
         # Hold self._lock while collecting file descriptors, waiting in select(),
         # and reading incoming bytes so remove_device() cannot close a descriptor mid-use.
@@ -181,12 +240,12 @@ class MavRouter:
             fd_to_device = {}
             for d in self._all_devices:
                 master = d.master
-                if (
-                    d.listen_to
-                    and d.is_connected()
-                    and master is not None
-                    and not master.portdead
-                ):
+                if not d.is_connected() or master is None or master.portdead:
+                    if d._should_reconnect():
+                        devices_to_reconnect.append(d)
+                    continue
+
+                if d.listen_to:
                     fd = master.fd
                     if fd is not None and (not isinstance(fd, int) or fd >= 0):
                         fd_to_device[fd] = d
@@ -205,7 +264,17 @@ class MavRouter:
                     if msgs:
                         messages_to_dispatch.append((device, msgs))
 
-        if not fd_to_device:
+        # Reconnect disconnected devices outside self._lock so slow connections do not block add/remove
+        for device in devices_to_reconnect:
+            if device.is_connected():
+                device.disconnect()
+            if device.connect():
+                print(f"Reconnected to {device.address}")
+                with self._lock:
+                    if device not in self._all_devices:
+                        device.disconnect()
+
+        if not fd_to_device and not devices_to_reconnect:
             time.sleep(0.01)
             return
 
