@@ -4,7 +4,7 @@ import os
 import select
 import time
 import threading
-from typing import Optional
+from typing import Callable, Iterable, Optional, Union
 
 from pymavlink import mavutil
 
@@ -65,9 +65,7 @@ class MavDevice:
         self._is_connected = False
         self._last_connect_attempt = 0.0
         self._stats = DeviceStats()
-        def null_callback(m):
-            return
-        self._callback = null_callback
+        self._callbacks: list[Callable] = []
         self._lock = threading.Lock()
 
     def is_connected(self) -> bool:
@@ -189,19 +187,97 @@ class MavDevice:
                 logger.error("Error while writing to %s: %s", self.address, e)
                 self._close_master()
 
-    def set_callback(self, callback):
-        """Set a callback to know what to do after receiving a MAVLink message from this device.
-        The callback must be a callable that takes only one mandatory argument:
-            - the MAVLink message that we received from this MavDevice
+    def set_callback(self, callback: Optional[Union[Callable, Iterable[Callable]]]):
+        """Replace all registered callbacks on this device with one or more callbacks.
+        Each callback must be a callable taking one mandatory argument (the received MAVLink message).
 
-        You can set the callback to None, which is the case by default.
+        Args:
+            callback: A single callable, an iterable of callables, or None to clear all callbacks.
         """
-        if callback is None:
-            def null_callback(m):
+        with self._lock:
+            if callback is None:
+                self._callbacks = []
+            elif callable(callback):
+                self._callbacks = [callback]
+            else:
+                callbacks = list(callback)
+                if not all(callable(cb) for cb in callbacks):
+                    raise TypeError("All callbacks must be callable.")
+                self._callbacks = list(dict.fromkeys(callbacks))
+
+    def add_callback(self, callback: Callable):
+        """Register an additional callback invoked when a MAVLink message is received."""
+        if not callable(callback):
+            raise TypeError("Callback must be callable.")
+        with self._lock:
+            if callback not in self._callbacks:
+                self._callbacks.append(callback)
+
+    def remove_callback(self, callback: Callable):
+        """Remove a previously registered callback from this device."""
+        with self._lock:
+            if callback in self._callbacks:
+                self._callbacks.remove(callback)
+
+    def _get_callbacks(self) -> list[Callable]:
+        with self._lock:
+            return list(self._callbacks)
+
+    def on_message(self, *msg_types):
+        """Decorator to register a callback on this device.
+
+        Can be used without arguments to receive all messages:
+            @device.on_message
+            def handle(msg): ...
+
+        Or with one or more MAVLink message type names to filter incoming messages:
+            @device.on_message("HEARTBEAT", "SYS_STATUS")
+            def handle_status(msg): ...
+        """
+        if len(msg_types) == 1 and callable(msg_types[0]):
+            callback = msg_types[0]
+            self.add_callback(callback)
+            return callback
+
+        allowed_types = set(msg_types)
+
+        def decorator(callback: Callable):
+            if not allowed_types:
+                self.add_callback(callback)
+                return callback
+
+            def filtered_callback(msg):
+                if msg.get_type() in allowed_types:
+                    callback(msg)
+
+            filtered_callback.__name__ = getattr(callback, "__name__", "filtered_callback")
+            self.add_callback(filtered_callback)
+            return callback
+
+        return decorator
+
+    def forward_to(
+        self,
+        *targets: "MavDevice",
+        filter_fn: Optional[Callable] = None,
+    ) -> Callable:
+        """Register a callback forwarding received messages to one or more target devices.
+
+        Args:
+            *targets: Target MavDevice instances to forward messages to.
+            filter_fn: Optional predicate ``(msg) -> bool``; only messages returning True are forwarded.
+
+        Returns:
+            The registered forwarding callback (can be passed to remove_callback() later).
+        """
+        def _forward(msg):
+            if filter_fn is not None and not filter_fn(msg):
                 return
-            self._callback = null_callback
-        else:
-            self._callback = callback
+            for target in targets:
+                target.send_msg(msg)
+
+        self.add_callback(_forward)
+        return _forward
 
     def _process_master(self) -> list:
         """Read available bytes from the port and parse them into MAVLink messages."""
@@ -349,6 +425,30 @@ class MavRouter:
         with self._lock:
             return {device: device.get_stats() for device in self._all_devices}
 
+    def broadcast(
+        self,
+        msg,
+        exclude: Optional[Union[MavDevice, Iterable[MavDevice]]] = None,
+    ):
+        """Send a MAVLink message to all registered devices except those in exclude.
+
+        Args:
+            msg: The MAVLink message to send.
+            exclude: Optional MavDevice or iterable of MavDevice instances to skip.
+        """
+        if exclude is None:
+            excluded: set[MavDevice] = set()
+        elif isinstance(exclude, MavDevice):
+            excluded = {exclude}
+        else:
+            excluded = set(exclude)
+
+        with self._lock:
+            targets = [d for d in self._all_devices if d not in excluded]
+
+        for device in targets:
+            device.send_msg(msg)
+
     def _route_step(self):
         messages_to_dispatch = []
         devices_to_reconnect: list[MavDevice] = []
@@ -399,17 +499,22 @@ class MavRouter:
 
         # Dispatch callbacks outside self._lock so callbacks can call add_device()/remove_device()
         for device, msgs in messages_to_dispatch:
+            callbacks = device._get_callbacks()
+            if not callbacks:
+                continue
             for msg in msgs:
                 if self.forward_bad_data or msg.get_type() != "BAD_DATA":
-                    try:
-                        device._callback(msg)
-                    except Exception:
-                        device._record_error()
-                        logger.exception(
-                            "Error in callback for %s on message %s",
-                            device.address,
-                            msg.get_type(),
-                        )
+                    for callback in callbacks:
+                        try:
+                            callback(msg)
+                        except Exception:
+                            device._record_error()
+                            logger.exception(
+                                "Error in callback %s for %s on message %s",
+                                getattr(callback, "__name__", repr(callback)),
+                                device.address,
+                                msg.get_type(),
+                            )
 
     def _disconnect_all(self):
         with self._lock:
