@@ -30,7 +30,7 @@ class MavDevice:
         self.listen_to = listen_to
         self.auto_reconnect = auto_reconnect
         self.reconnect_interval = reconnect_interval
-        self.master = None
+        self.master: mavutil.mavfile = None
         self._is_connected = False
         self._last_connect_attempt = 0.0
         def null_callback(m):
@@ -93,28 +93,7 @@ class MavDevice:
                     master.handle_eof = mark_port_dead
                     master.handle_disconnect = mark_port_dead
 
-                mav = self.master.mav
-
-                def new_send(mavmsg, force_mavlink1: bool = False) -> None:
-                    with self._lock:
-                        if not self._is_connected or self.master is None:
-                            return
-                        try:
-                            buf = mavmsg.pack(mav, force_mavlink1=force_mavlink1)
-                            mav.file.write(buf)
-                            mav.seq = (mav.seq + 1) % 256
-                            mav.total_packets_sent += 1
-                            mav.total_bytes_sent += len(buf)
-                            if self.master.portdead:
-                                self._close_master()
-                        except Exception as e:
-                            print(f"Error while writing to {self.address} : {e}")
-                            self._close_master()
-                            return
-                    if mav.send_callback is not None and mav.send_callback_args is not None and mav.send_callback_kwargs is not None:
-                        mav.send_callback(mavmsg, *mav.send_callback_args, **mav.send_callback_kwargs)
-
-                mav.send = new_send
+                self.master.mav.send = self.__send
                 self._is_connected = True
                 return True
             except Exception as e:
@@ -196,6 +175,65 @@ class MavDevice:
                 self._close_master()
                 return []
 
+    def _sync_dialect(self):
+        """Synchronize the device's MAVLink parser/encoder with the currently active pymavlink dialect."""
+        with self._lock:
+            if self.master is None or self.master.mav.__class__ is mavutil.mavlink.MAVLink:
+                return
+
+            (callback, callback_args, callback_kwargs) = (
+                self.master.mav.callback,
+                self.master.mav.callback_args,
+                self.master.mav.callback_kwargs,
+            )
+            (send_callback, send_callback_args, send_callback_kwargs) = (
+                self.master.mav.send_callback,
+                self.master.mav.send_callback_args,
+                self.master.mav.send_callback_kwargs,
+            )
+            self.master.mav = mavutil.mavlink.MAVLink(
+                self.master,
+                srcSystem=self.master.source_system,
+                srcComponent=self.master.source_component,
+            )
+            self.master.mav.robust_parsing = self.master.robust_parsing
+            self.master.WIRE_PROTOCOL_VERSION = mavutil.mavlink.WIRE_PROTOCOL_VERSION
+            (self.master.mav.callback, self.master.mav.callback_args, self.master.mav.callback_kwargs) = (
+                callback,
+                callback_args,
+                callback_kwargs,
+            )
+            (self.master.mav.send_callback, self.master.mav.send_callback_args, self.master.mav.send_callback_kwargs) = (
+                send_callback,
+                send_callback_args,
+                send_callback_kwargs,
+            )
+            self.master.mav.send = self.__send
+
+    def __send(self, mavmsg, force_mavlink1: bool = False) -> None:
+        with self._lock:
+            if not self._is_connected or self.master is None:
+                return
+            mav = self.master.mav
+            try:
+                buf = mavmsg.pack(mav, force_mavlink1=force_mavlink1)
+                mav.file.write(buf)
+                mav.seq = (mav.seq + 1) % 256
+                mav.total_packets_sent += 1
+                mav.total_bytes_sent += len(buf)
+                if self.master.portdead:
+                    self._close_master()
+                    return
+            except Exception as e:
+                print(f"Error while writing to {self.address} : {e}")
+                self._close_master()
+                return
+            send_callback = mav.send_callback
+            send_callback_args = mav.send_callback_args
+            send_callback_kwargs = mav.send_callback_kwargs
+        if send_callback is not None and send_callback_args is not None and send_callback_kwargs is not None:
+            send_callback(mavmsg, *send_callback_args, **send_callback_kwargs)
+
     def __eq__(self, other):
         if not isinstance(other, MavDevice):
             return False
@@ -206,10 +244,16 @@ class MavDevice:
 
 class MavRouter:
     def __init__(self, dialect: str = "ardupilotmega", mavlink_version: float = 2.0, forward_bad_data: bool = False):
+        """Create a MAVLink router.
+
+        Note: dialect and mavlink_version configure pymavlink globally for the process.
+        """
         if mavlink_version == 2.0:
             os.environ['MAVLINK20'] = '1'
-        else:
+        elif mavlink_version == 1.0:
             os.environ.pop('MAVLINK20', None)
+        else:
+            raise ValueError(f"Unsupported mavlink_version: {mavlink_version}. Expected 1.0 or 2.0.")
         mavutil.set_dialect(dialect)
         self.forward_bad_data = forward_bad_data
         self._all_devices: list[MavDevice] = []
@@ -223,6 +267,7 @@ class MavRouter:
         with self._lock:
             if device not in self._all_devices:
                 self._all_devices.append(device)
+                device._sync_dialect()
 
     def remove_device(self, device: MavDevice):
         with self._lock:
