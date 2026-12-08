@@ -40,7 +40,7 @@ Homepage = "https://github.com/noahredon/PyMavRouter"
 Repository = "https://github.com/noahredon/PyMavRouter"
 
 [tool.setuptools]
-py-modules = ["mavrouter"]
+packages = ["pymavrouter"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

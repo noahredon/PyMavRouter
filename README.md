@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 ## Quick Start
 
 ```python
-from mavrouter import MavDevice, MavRouter
+from pymavrouter import MavDevice, MavRouter
 
 # 1. Define your endpoints
 drone = MavDevice(address="/dev/ttyUSB0", listen_to=True, baud=57600)
@@ -120,7 +120,7 @@ gcs.remove_callback(extra_observer)
 
 ```python
 import time
-from mavrouter import MavDevice, MavRouter, mavutil
+from pymavrouter import MavDevice, MavRouter, mavutil
 
 drone = MavDevice("/dev/ttyUSB0", listen_to=True, baud=57600)
 gcs = MavDevice("udpout:127.0.0.1:14550", listen_to=True)
@@ -158,10 +158,10 @@ with MavRouter() as router:
 
   drone.reset_stats()
   ```
-- **Logging:** PyMavRouter uses Python's standard `logging` module (`mavrouter` logger) and configures `logging.INFO` by default if no root handler is set yet. Override it anytime:
+- **Logging:** PyMavRouter uses Python's standard `logging` module (`pymavrouter` logger) and configures `logging.INFO` by default if no root handler is set yet. Override it anytime:
   ```python
   import logging
-  logging.getLogger("mavrouter").setLevel(logging.WARNING)
+  logging.getLogger("pymavrouter").setLevel(logging.WARNING)
   ```
 
 ## API Quick Reference

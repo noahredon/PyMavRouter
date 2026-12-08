@@ -13,7 +13,7 @@ import sys
 # Allow running directly from the repository without installing the package first
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from mavrouter import MavDevice, MavRouter
+from pymavrouter import MavDevice, MavRouter
 
 
 def main():

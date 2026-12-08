@@ -14,7 +14,7 @@ import time
 # Allow running directly from the repository without installing the package first
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from mavrouter import MavDevice, MavRouter, mavutil
+from pymavrouter import MavDevice, MavRouter, mavutil
 
 
 def main():

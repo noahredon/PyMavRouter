@@ -16,12 +16,12 @@ import time
 # Allow running directly from the repository without installing the package first
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
-from mavrouter import MavDevice, MavRouter
+from pymavrouter import MavDevice, MavRouter
 
 
 def main():
     # Customize PyMavRouter logging level (defaults to logging.INFO)
-    logging.getLogger("mavrouter").setLevel(logging.INFO)
+    logging.getLogger("pymavrouter").setLevel(logging.INFO)
 
     # ---------------------------------------------------------
     # Step 1: Define devices with reconnection and stats options

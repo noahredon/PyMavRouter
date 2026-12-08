@@ -7,7 +7,7 @@ import time
 import pytest
 from pymavlink import mavutil
 
-from mavrouter import MavDevice, MavRouter
+from pymavrouter import MavDevice, MavRouter
 from tests.conftest import get_free_tcp_port, get_free_udp_port, wait_until
 
 

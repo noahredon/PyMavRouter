@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from pymavlink import mavutil
 
-from mavrouter import DeviceStats, MavDevice, MavRouter
+from pymavrouter import DeviceStats, MavDevice, MavRouter
 from tests.conftest import get_free_tcp_port, get_free_udp_port
 
 
@@ -60,7 +60,7 @@ def test_baud_and_connection_kwargs_forwarded():
     assert udp_dev.master.timeout == 5
     udp_dev.disconnect()
 
-    with patch("mavrouter.mavutil.mavlink_connection") as mock_conn:
+    with patch("pymavrouter.device.mavutil.mavlink_connection") as mock_conn:
         mock_conn.return_value.mav = object()
         serial_dev = MavDevice(
             "/dev/ttyUSB0",

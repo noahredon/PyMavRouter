@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from mavrouter import MavRouter
+from pymavrouter import MavRouter
 
 
 def get_free_udp_port() -> int:
