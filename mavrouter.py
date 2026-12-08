@@ -32,37 +32,53 @@ class MavDevice:
 
     def connect(self):
         """Connect this object to the MAVLink device."""
-        if self.is_connected():
-            print(f"Warning: trying to connect to {self.address} with an already existing connection. Aborting.")
-            return
+        with self._lock:
+            if self._is_connected:
+                print(f"Warning: trying to connect to {self.address} with an already existing connection. Aborting.")
+                return
 
-        try:
-            self.master = mavutil.mavlink_connection(
-                self.address,
-                input=self.is_input,
-                autoreconnect=True,
-                force_connected=True,
-                retries=3
-            )
-            self.master.first_byte = False
-            default_write_method = self.master.write
-            def new_write(buf):
-                with self._lock:
-                    default_write_method(buf)
-            self.master.write = new_write
-            self._is_connected = True
-        except Exception as e:
-            self._is_connected = False
-            self.master = None
-            print(f"Error while connecting to {self.address} : {e}")
+            try:
+                self.master = mavutil.mavlink_connection(
+                    self.address,
+                    input=self.is_input,
+                    autoreconnect=True,
+                    force_connected=True,
+                    retries=3
+                )
+                self.master.first_byte = False
+                mav = self.master.mav
+
+                def new_send(mavmsg, force_mavlink1: bool = False) -> None:
+                    with self._lock:
+                        if not self._is_connected or self.master is None:
+                            return
+                        buf = mavmsg.pack(mav, force_mavlink1=force_mavlink1)
+                        mav.file.write(buf)
+                        mav.seq = (mav.seq + 1) % 256
+                        mav.total_packets_sent += 1
+                        mav.total_bytes_sent += len(buf)
+                    if mav.send_callback is not None and mav.send_callback_args is not None and mav.send_callback_kwargs is not None:
+                        mav.send_callback(mavmsg, *mav.send_callback_args, **mav.send_callback_kwargs)
+
+                mav.send = new_send
+                self._is_connected = True
+            except Exception as e:
+                self._is_connected = False
+                self.master = None
+                print(f"Error while connecting to {self.address} : {e}")
 
     def disconnect(self):
         """Disconnect this object from the MAVLink device."""
-        if not self.is_connected():
-            return
+        with self._lock:
+            if not self._is_connected:
+                return
 
-        self.master.close()
-        self._is_connected = False
+            try:
+                if self.master is not None:
+                    self.master.close()
+            finally:
+                self.master = None
+                self._is_connected = False
 
     def send_msg(self, m):
         """Send a MAVLink message to this device.
@@ -71,15 +87,15 @@ class MavDevice:
         Args:
             m: The MAVLink message to send.
         """
-        if not self.is_connected():
-            return
-
         mbuf = m.get_msgbuf()
-        try:
-            self.master.write(mbuf)
-        except Exception as e:
-            print(f"Error while writing to {self.master.address} : {e}")
-            pass
+        with self._lock:
+            if not self._is_connected or self.master is None:
+                return
+
+            try:
+                self.master.write(mbuf)
+            except Exception as e:
+                print(f"Error while writing to {self.address} : {e}")
 
     def set_callback(self, callback):
         """Set a callback to know what to do after receiving a MAVLink message from this device.
@@ -97,29 +113,30 @@ class MavDevice:
 
     def _process_master(self) -> list:
         """Read available bytes from the port and parse them into MAVLink messages."""
-        if not self.listen_to or not self.is_connected():
-            return []
+        with self._lock:
+            if not self.listen_to or not self._is_connected or self.master is None:
+                return []
 
-        try:
             try:
-                data = self.master.recv(16 * 1024)
-            except BlockingIOError:
+                try:
+                    data = self.master.recv(16 * 1024)
+                except BlockingIOError:
+                    return []
+
+                if not data:
+                    return []
+
+                msgs = self.master.mav.parse_buffer(data)
+                if msgs:
+                    for msg in msgs:
+                        if getattr(self.master, "_timestamp", None) is None:
+                            self.master.post_message(msg)
+                    return msgs
+
                 return []
-
-            if not data:
+            except Exception as e:
+                print(f"Error while listening to {self.address}: {e}")
                 return []
-
-            msgs = self.master.mav.parse_buffer(data)
-            if msgs:
-                for msg in msgs:
-                    if getattr(self.master, "_timestamp", None) is None:
-                        self.master.post_message(msg)
-                return msgs
-
-            return []
-        except Exception as e:
-            print(f"Error while listening to {self.address}: {e}")
-            return []
 
     def __eq__(self, other):
         if not isinstance(other, MavDevice):
@@ -139,47 +156,61 @@ class MavRouter:
         self.forward_bad_data = forward_bad_data
         self._all_devices: list[MavDevice] = []
         self._stop_event = threading.Event()
-        self._thread_stopped_event = threading.Event()
         self._thread = None
+        self._lock = threading.Lock()
 
     def add_device(self, device: MavDevice):
         if not device.is_connected():
             device.connect()
-        self._all_devices.append(device)
+        with self._lock:
+            if device not in self._all_devices:
+                self._all_devices.append(device)
 
     def remove_device(self, device: MavDevice):
-        device.disconnect()
-        self._all_devices.remove(device)
+        with self._lock:
+            if device in self._all_devices:
+                self._all_devices.remove(device)
+            device.disconnect()
 
     def _route_step(self):
-        # Collect only connected, listenable devices with a valid file descriptor
-        fd_to_device = {}
-        for d in self._all_devices:
-            if (
-                d.listen_to
-                and d.is_connected()
-                and d.master is not None
-                and not d.master.portdead
-            ):
-                fd = d.master.fd
-                if fd is not None and (not isinstance(fd, int) or fd >= 0):
-                    fd_to_device[fd] = d
+        messages_to_dispatch = []
+
+        # Hold self._lock while collecting file descriptors, waiting in select(),
+        # and reading incoming bytes so remove_device() cannot close a descriptor mid-use.
+        with self._lock:
+            fd_to_device = {}
+            for d in self._all_devices:
+                master = d.master
+                if (
+                    d.listen_to
+                    and d.is_connected()
+                    and master is not None
+                    and not master.portdead
+                ):
+                    fd = master.fd
+                    if fd is not None and (not isinstance(fd, int) or fd >= 0):
+                        fd_to_device[fd] = d
+
+            if fd_to_device:
+                # Wait until at least one file descriptor is ready for reading
+                try:
+                    ready_fds, _, _ = select.select(list(fd_to_device.keys()), [], [], 0.01)
+                except Exception:
+                    return
+
+                # Process only the devices that actually have data ready to read
+                for fd in ready_fds:
+                    device = fd_to_device[fd]
+                    msgs = device._process_master()
+                    if msgs:
+                        messages_to_dispatch.append((device, msgs))
 
         if not fd_to_device:
             time.sleep(0.01)
             return
 
-        # Wait until at least one file descriptor is ready for reading
-        try:
-            ready_fds, _, _ = select.select(list(fd_to_device.keys()), [], [], 0.01)
-        except Exception:
-            return
-
-        # Process only the devices that actually have data ready to read
-        for fd in ready_fds:
-            device = fd_to_device[fd]
-            msgs = device._process_master()
-
+        # Dispatch callbacks outside self._lock so callbacks can call add_device()/remove_device()
+        for device, msgs in messages_to_dispatch:
             for msg in msgs:
                 if self.forward_bad_data or msg.get_type() != "BAD_DATA":
                     device._callback(msg)
@@ -192,38 +223,42 @@ class MavRouter:
         except Exception as e:
             print(f"Exception caught in the routing loop: {e}")
         except KeyboardInterrupt:
-            print(f"Routing stopped manually")
+            print("Routing stopped manually")
         finally:
-            for device in self._all_devices:
-                device.disconnect()
+            with self._lock:
+                for device in self._all_devices:
+                    device.disconnect()
             print("Router stopped")
 
     def _route_loop_thread(self):
         print("Router started")
         try:
-            while True:
-                if self._stop_event.is_set():
-                    print(f"Routing stopped manually")
-                    break
+            while not self._stop_event.is_set():
                 self._route_step()
+            print("Routing stopped manually")
         except Exception as e:
             print(f"Exception caught in the routing loop: {e}")
         finally:
-            for device in self._all_devices:
-                device.disconnect()
+            with self._lock:
+                for device in self._all_devices:
+                    device.disconnect()
             print("Router stopped")
-            self._thread_stopped_event.set()
 
     def start_routing_in_thread(self):
-        self._thread = threading.Thread(target=self._route_loop_thread, args=(), daemon=True)
+        if self._thread is not None and self._thread.is_alive():
+            print("Warning: router thread is already running. Aborting.")
+            return
         self._stop_event.clear()
-        self._thread_stopped_event.clear()
+        self._thread = threading.Thread(target=self._route_loop_thread, daemon=True)
         self._thread.start()
 
     def stop_routing_in_thread(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = None
+            return
         self._stop_event.set()
-        self._thread_stopped_event.wait(timeout=1)
-        if not self._thread_stopped_event.is_set():
+        self._thread.join(timeout=1.0)
+        if self._thread.is_alive():
             print("Warning: thread did not stop as expected")
         else:
             self._thread = None
