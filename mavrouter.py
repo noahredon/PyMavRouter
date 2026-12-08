@@ -234,13 +234,6 @@ class MavDevice:
         if send_callback is not None and send_callback_args is not None and send_callback_kwargs is not None:
             send_callback(mavmsg, *send_callback_args, **send_callback_kwargs)
 
-    def __eq__(self, other):
-        if not isinstance(other, MavDevice):
-            return False
-        return self.address == other.address
-
-
-
 
 class MavRouter:
     def __init__(self, dialect: str = "ardupilotmega", mavlink_version: float = 2.0, forward_bad_data: bool = False):
