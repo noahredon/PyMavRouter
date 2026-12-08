@@ -1,9 +1,17 @@
+import logging
 import os
 import select
 import time
 import threading
 
 from pymavlink import mavutil
+
+logger = logging.getLogger(__name__)
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 
 
 class MavDevice:
@@ -71,7 +79,7 @@ class MavDevice:
         """
         with self._lock:
             if self._is_connected:
-                print(f"Warning: trying to connect to {self.address} with an already existing connection. Aborting.")
+                logger.warning("Already connected to %s; aborting connect.", self.address)
                 return True
 
             self._last_connect_attempt = time.monotonic()
@@ -98,7 +106,7 @@ class MavDevice:
                 return True
             except Exception as e:
                 self._close_master()
-                print(f"Error while connecting to {self.address} : {e}")
+                logger.error("Error while connecting to %s: %s", self.address, e)
                 return False
 
     def disconnect(self):
@@ -125,7 +133,7 @@ class MavDevice:
                 if self.master.portdead:
                     self._close_master()
             except Exception as e:
-                print(f"Error while writing to {self.address} : {e}")
+                logger.error("Error while writing to %s: %s", self.address, e)
                 self._close_master()
 
     def set_callback(self, callback):
@@ -155,7 +163,7 @@ class MavDevice:
                     return []
 
                 if self.master.portdead:
-                    print(f"Connection lost on {self.address}")
+                    logger.warning("Connection lost on %s", self.address)
                     self._close_master()
                     return []
 
@@ -171,7 +179,7 @@ class MavDevice:
 
                 return []
             except Exception as e:
-                print(f"Error while listening to {self.address}: {e}")
+                logger.error("Error while listening to %s: %s", self.address, e)
                 self._close_master()
                 return []
 
@@ -225,7 +233,7 @@ class MavDevice:
                     self._close_master()
                     return
             except Exception as e:
-                print(f"Error while writing to {self.address} : {e}")
+                logger.error("Error while writing to %s: %s", self.address, e)
                 self._close_master()
                 return
             send_callback = mav.send_callback
@@ -307,7 +315,7 @@ class MavRouter:
             if device.is_connected():
                 device.disconnect()
             if device.connect():
-                print(f"Reconnected to {device.address}")
+                logger.info("Reconnected to %s", device.address)
                 with self._lock:
                     if device not in self._all_devices:
                         device.disconnect()
@@ -322,41 +330,45 @@ class MavRouter:
                 if self.forward_bad_data or msg.get_type() != "BAD_DATA":
                     try:
                         device._callback(msg)
-                    except Exception as e:
-                        print(f"Error in callback for {device.address} on message {msg.get_type()}: {e}")
+                    except Exception:
+                        logger.exception(
+                            "Error in callback for %s on message %s",
+                            device.address,
+                            msg.get_type(),
+                        )
 
     def route_loop(self):
-        print("Router started")
+        logger.info("Router started")
         try:
             while True:
                 self._route_step()
-        except Exception as e:
-            print(f"Exception caught in the routing loop: {e}")
+        except Exception:
+            logger.exception("Exception caught in the routing loop")
         except KeyboardInterrupt:
-            print("Routing stopped manually")
+            logger.info("Routing stopped manually")
         finally:
             with self._lock:
                 for device in self._all_devices:
                     device.disconnect()
-            print("Router stopped")
+            logger.info("Router stopped")
 
     def _route_loop_thread(self):
-        print("Router started")
+        logger.info("Router started")
         try:
             while not self._stop_event.is_set():
                 self._route_step()
-            print("Routing stopped manually")
-        except Exception as e:
-            print(f"Exception caught in the routing loop: {e}")
+            logger.info("Routing stopped manually")
+        except Exception:
+            logger.exception("Exception caught in the routing loop")
         finally:
             with self._lock:
                 for device in self._all_devices:
                     device.disconnect()
-            print("Router stopped")
+            logger.info("Router stopped")
 
     def start_routing_in_thread(self):
         if self._thread is not None and self._thread.is_alive():
-            print("Warning: router thread is already running. Aborting.")
+            logger.warning("Router thread is already running; aborting.")
             return
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._route_loop_thread, daemon=True)
@@ -369,6 +381,6 @@ class MavRouter:
         self._stop_event.set()
         self._thread.join(timeout=1.0)
         if self._thread.is_alive():
-            print("Warning: thread did not stop as expected")
+            logger.warning("Router thread did not stop as expected.")
         else:
             self._thread = None
