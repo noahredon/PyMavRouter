@@ -96,15 +96,14 @@ class MavDevice:
             self._callback = callback
 
     def _process_master(self) -> list:
-        """Listen to the port and parse data to create MAVLink messages"""
+        """Read available bytes from the port and parse them into MAVLink messages."""
         if not self.listen_to or not self.is_connected():
             return []
 
         try:
             try:
                 data = self.master.recv(16 * 1024)
-            except Exception:
-                time.sleep(0.001)
+            except BlockingIOError:
                 return []
 
             if not data:
@@ -153,26 +152,34 @@ class MavRouter:
         self._all_devices.remove(device)
 
     def _route_step(self):
-        # We get every device available
-        dev_connected = [d for d in self._all_devices if d.is_connected() and d.master.fd and not d.master.portdead]
-        rin = [d.master.fd for d in dev_connected]
+        # Collect only connected, listenable devices with a valid file descriptor
+        fd_to_device = {}
+        for d in self._all_devices:
+            if (
+                d.listen_to
+                and d.is_connected()
+                and d.master is not None
+                and not d.master.portdead
+            ):
+                fd = d.master.fd
+                if fd is not None and (not isinstance(fd, int) or fd >= 0):
+                    fd_to_device[fd] = d
 
-        if not rin:
-            time.sleep(0.001)
+        if not fd_to_device:
+            time.sleep(0.01)
             return
 
-        # Waiting for data
+        # Wait until at least one file descriptor is ready for reading
         try:
-            rin, _, _ = select.select(rin, [], [], 0.01)
+            ready_fds, _, _ = select.select(list(fd_to_device.keys()), [], [], 0.01)
         except Exception:
             return
 
-        # For each device
-        for device in dev_connected:
-            # We get msgs from the device
+        # Process only the devices that actually have data ready to read
+        for fd in ready_fds:
+            device = fd_to_device[fd]
             msgs = device._process_master()
 
-            # For each msg received
             for msg in msgs:
                 if self.forward_bad_data or msg.get_type() != "BAD_DATA":
                     device._callback(msg)
