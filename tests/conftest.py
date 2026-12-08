@@ -4,7 +4,6 @@ import socket
 import time
 
 import pytest
-from pymavlink import mavutil
 
 from mavrouter import MavRouter
 
